@@ -5,6 +5,7 @@ using E_come.services.IRepository;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using SendGrid.Helpers.Mail;
 using System.Security.Claims;
 
 namespace E_come.services
@@ -83,12 +84,12 @@ namespace E_come.services
             return $"Total Payment is {Payment} ";
         }
 
-        public async Task<IEnumerable<CartDTO>> ViewCard(string userID)
+        public async Task<IEnumerable<CartDTO>> ViewCard(string userId)
         {
             HttpContext httpContext = httpContextAccessor.HttpContext;
 
             var userProducts = await context.userCarts
-                .Where(c => c.User.Id == userID)
+                .Where(c => c.User.Id == userId)
                 .Include(c => c.Product)
                     .ThenInclude(p => p.Images)
                 .ToListAsync();

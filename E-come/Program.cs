@@ -1,16 +1,17 @@
+﻿using E_come.DTO.JWTDTO;
+using E_come.DTO.Options;
 using E_come.Model;
 using E_come.services;
 using E_come.services.Business;
 using E_come.services.IRepository;
+using E_come.StripeModel;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
-using Swashbuckle.AspNetCore.Filters;
+using Stripe;
 using System.Text;
-using E_come.DTO.Options;
-using E_come.DTO.JWTDTO;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -18,15 +19,16 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddControllers().AddNewtonsoftJson(options =>
     options.SerializerSettings.ReferenceLoopHandling = Newtonsoft.Json.ReferenceLoopHandling.Ignore
-); 
+);
 // Learn more about configuring Swagger/OpenAPI at https://aka.ms/aspnetcore/swashbuckle
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 builder.Services.AddDbContext<DBContext>(
-    option => option.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")) 
+    option => option.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection"))
     );
-builder.Services.AddIdentity<ApplicationUser,IdentityRole>(
-     options => {
+builder.Services.AddIdentity<ApplicationUser, IdentityRole>(
+     options =>
+     {
          options.Tokens.ProviderMap.Add("Default", new
                TokenProviderDescriptor(typeof(IUserTwoFactorTokenProvider<ApplicationUser>)));
      }
@@ -36,6 +38,9 @@ builder.Services.AddIdentity<ApplicationUser,IdentityRole>(
 
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddCors();
+///-------------Stripe 
+builder.Services.Configure<StripeSettings>(builder.Configuration.GetSection("Stripe"));
+builder.Services.AddScoped<IpaymentService, PaymentServices>();
 
 //Custom Service --Register 
 builder.Services.AddScoped<IProductRepository, ProductServisec>();
@@ -43,12 +48,13 @@ builder.Services.AddScoped<ICategoryRepository, CategoryServices>();
 builder.Services.AddScoped<IUserRepository, UserServices>();
 builder.Services.AddScoped<IAddressRepository, AddressServisec>();
 builder.Services.AddScoped<IReviewServices, ReviewServices>();
-builder.Services.AddScoped<IShopProductsRepository,ShopProductsServisec>();
-builder.Services.AddScoped<ICartReposatory,CartServices>();
-builder.Services.AddScoped<IOrderRepository,OrderServices>();
-builder.Services.AddScoped<IEmailSender,EmailSender>();
-builder.Services.AddScoped<IAuthRepository,AuthServices>();
-builder.Services.AddScoped<IApplyShopRepository,ApplyShopServices>();
+builder.Services.AddScoped<IShopProductsRepository, ShopProductsServisec>();
+builder.Services.AddScoped<ICartReposatory, CartServices>();
+builder.Services.AddScoped<IOrderRepository, OrderServices>();
+builder.Services.AddScoped<IEmailSender, EmailSender>();
+builder.Services.AddScoped<IAuthRepository, AuthServices>();
+builder.Services.AddScoped<IApplyShopRepository, ApplyShopServices>();
+
 
 //[Authoriz] Used JWT Token in Check Authentication
 builder.Services.AddAuthentication(options =>
@@ -64,7 +70,7 @@ builder.Services.AddAuthentication(options =>
 
     options.TokenValidationParameters = new TokenValidationParameters()
     {
-        
+
         ValidateIssuerSigningKey = true,
         ValidateLifetime = true,
         ValidateIssuer = true,
@@ -79,8 +85,8 @@ builder.Services.AddAuthentication(options =>
 // Enable Token Bearer functionality in Swagger
 builder.Services.AddSwaggerGen(swagger =>
 {
-    swagger.SwaggerDoc("v1", new OpenApiInfo {  Version = "v1", Title = "ASP .NET WEb 7 API", });
-    
+    swagger.SwaggerDoc("v1", new OpenApiInfo { Version = "v1", Title = "ASP .NET WEb 7 API", });
+
     swagger.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme()
     {
         Name = "Authorization",
@@ -105,13 +111,21 @@ builder.Services.AddSwaggerGen(swagger =>
             }
     });
 });
+builder.WebHost.UseSentry(options =>
+{
+    options.Dsn = "https://beafd074ac3f69f816ce9d37f3c28b43@o4509406284414977.ingest.us.sentry.io/4509406286053376";
+    options.Debug = true;
+    options.TracesSampleRate = 1.0; // لتتبع الأداء
+});
 
 builder.Services.Configure<MailSettings>(builder.Configuration.GetSection("MailSettings"));
 builder.Services.Configure<JWT>(builder.Configuration.GetSection("JWT"));
 var app = builder.Build();
 
+StripeConfiguration.ApiKey = builder.Configuration["StripeSettings:SecretKey"];
 // Configure the HTTP request pipeline.
-//if (app.Environment.IsDevelopment()){}
+//if (app.Environment.IsDevelopment())
+//{ }
 
     app.UseSwagger();
     app.UseSwaggerUI();
@@ -119,10 +133,9 @@ var app = builder.Build();
 
 
 
-
 app.UseStaticFiles();
 app.UseCors(c => c.AllowAnyHeader().AllowAnyMethod().AllowAnyOrigin());
-app.UseAuthentication(); 
+app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();

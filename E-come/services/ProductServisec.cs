@@ -4,6 +4,7 @@ using E_come.DTO.ShopDTO;
 using E_come.Model;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Sentry;
 
 namespace E_come.services
 {
@@ -15,7 +16,7 @@ namespace E_come.services
         private readonly UserManager<ApplicationUser> userManager;
 
         public ProductServisec(DBContext _context, IWebHostEnvironment webHostEnvironment,
-            IHttpContextAccessor httpContextAccessor,UserManager<ApplicationUser> userManager)
+            IHttpContextAccessor httpContextAccessor, UserManager<ApplicationUser> userManager)
         {
             context = _context;
             _webHostEnvironment = webHostEnvironment;
@@ -29,7 +30,7 @@ namespace E_come.services
             if (userId == null)
                 return "You cannot add review to product you must be login ";
             Product product = new Product();
-            
+
             product.price = prodWithCategory.priceProd;
             product.Item_Name = prodWithCategory.Item_Name;
             product.Description = prodWithCategory.Descrip;
@@ -64,7 +65,7 @@ namespace E_come.services
             await context.products.AddAsync(product);
             context.SaveChanges();
             return $"{product}";
-           
+
 
         }
 
@@ -78,17 +79,23 @@ namespace E_come.services
 
         public async Task<List<productDTO>> GetAll()
         {
+            SentrySdk.CaptureMessage("Start fetching all products", SentryLevel.Info);
 
             List<Product> products = await context.products.Include(r => r.Reviews).Include(p => p.Category).Include(p => p.Images).Include(u => u.Seller)
                   .ToListAsync();
 
             if (!products.Any())
-            { return null; }
+            {
+                SentrySdk.CaptureMessage("No products found in database", SentryLevel.Warning);
+                return null;
+            }
+
 
             int averageRate;
             List<productDTO> productsDto = new List<productDTO>();
             foreach (var product in products)
             {
+                SentrySdk.CaptureMessage($"Processing product ID: {product.Id}, Name: {product.Item_Name}", SentryLevel.Info);
 
                 List<Review> reviews = product.Reviews.ToList();
                 if (reviews.Count != 0)
@@ -119,10 +126,10 @@ namespace E_come.services
 
                 List<ReviewDTo> reviewDTos = new List<ReviewDTo>();
                 foreach (var item in product.Reviews)
-                { 
+                {
                     reviewDTos.Add(new ReviewDTo
                     {
-                        Rating =item.Rate,
+                        Rating = item.Rate,
                         Comment = item.Comment,
                     });
                 }
@@ -136,7 +143,7 @@ namespace E_come.services
                     pdto.imageUrls.Add($"{httpContext.Request.Scheme}://{httpContext.Request.Host}/images/{item.ImagePath}");
                 }
 
-               
+
                 var shop = context.shopsProducts.FirstOrDefault(p => p.Id == product.ShopId);
                 ShopDto shopDto = new ShopDto
                 {
@@ -144,17 +151,20 @@ namespace E_come.services
                     Name = shop.Name,
                     PhoneNumber = shop.PhoneNumber,
                     TheDoorNumber = shop.TheDoorNumber
-                }; 
+                };
                 pdto.Shop = shopDto;
 
                 productsDto.Add(pdto);
             }
+            SentrySdk.CaptureMessage($"Finished processing {productsDto.Count} products", SentryLevel.Info);
+
             return productsDto;
         }
+
         public async Task<productDTO> GetById(int id)
         {
             Product product = await context.products.Include(r => r.Reviews).Include(c => c.Category).Include(p => p.Images).Include(p => p.ShopProducts).FirstOrDefaultAsync(c => c.Id == id);
-           
+
             var images = context.reviews.Where(m => m.ProductId == product.Id);
             int averageRate;
             List<Review> reviews = product.Reviews.ToList();
@@ -174,15 +184,15 @@ namespace E_come.services
 
             productDTO pdto = new productDTO
             {
-                    ID = product.Id,
-                    imageUrls = new List<string>(),
-                    priceProd = product.price,
-                    Item_Name = product.Item_Name,
-                    Descrip = product.Description,
-                    quantityProd = product.quantity,
-                    solditemsProd = product.solditems,
-                    CategoryName = product.Category.Name,
-                    AverageRate = averageRate,
+                ID = product.Id,
+                imageUrls = new List<string>(),
+                priceProd = product.price,
+                Item_Name = product.Item_Name,
+                Descrip = product.Description,
+                quantityProd = product.quantity,
+                solditemsProd = product.solditems,
+                CategoryName = product.Category.Name,
+                AverageRate = averageRate,
             };
 
 
@@ -192,7 +202,7 @@ namespace E_come.services
             {
                 string imageUrl = $"{httpContext.Request.Scheme}://{httpContext.Request.Host}/images/{image.ImagePath}";
                 pdto.imageUrls.Add(imageUrl);
-        
+
             }
 
             var shop = context.shopsProducts.FirstOrDefault(p => p.Id == product.ShopId);
@@ -205,7 +215,7 @@ namespace E_come.services
             };
             pdto.Shop = shopDto;
 
-           // List<Review> review =  context.reviews.ToList();
+            // List<Review> review =  context.reviews.ToList();
             List<ReviewDTo> reviewDTos = new List<ReviewDTo>();
             foreach (var item in product.Reviews)
             {
@@ -230,16 +240,16 @@ namespace E_come.services
 
             if (!string.IsNullOrEmpty(item))
             {
-                products = products.Where(p => p.Item_Name.Contains(item) ||
-                p.price.ToString().Contains(item) ||
-                p.Id.ToString().Contains(item) ||
-                p.Category.Name.Contains(item) ||
-                p.ShopProducts.TheDoorNumber.Contains(item) ||
-                p.ShopProducts.Name.Contains(item)
-
+                products = products.Where(p => 
+                p.Item_Name.Contains(item,StringComparison.OrdinalIgnoreCase) ||
+                p.price.ToString().Contains(item)  ||
+                p.Id.ToString().Contains(item)  ||
+                p.Category.Name.Contains(item, StringComparison.OrdinalIgnoreCase) ||
+                p.ShopProducts.TheDoorNumber.Contains(item,StringComparison.OrdinalIgnoreCase) ||
+                p.ShopProducts.Name.Contains(item,StringComparison.OrdinalIgnoreCase)
                 ).ToList();//|| p.Salary.ToString().Contains(query)
             }
-            
+
             int averageRate;
             List<productDTO> productsDto = new List<productDTO>();
             foreach (var product in products)
@@ -276,10 +286,10 @@ namespace E_come.services
 
                 List<ReviewDTo> reviewDTos = new List<ReviewDTo>();
                 foreach (var items in product.Reviews)
-                { 
+                {
                     reviewDTos.Add(new ReviewDTo
                     {
-                        Rating =items.Rate,
+                        Rating = items.Rate,
                         Comment = items.Comment,
                     });
                 }
@@ -293,7 +303,7 @@ namespace E_come.services
                     pdto.imageUrls.Add($"{httpContext.Request.Scheme}://{httpContext.Request.Host}/images/{items.ImagePath}");
                 }
 
-               
+
                 var shop = context.shopsProducts.FirstOrDefault(p => p.Id == product.ShopId);
                 ShopDto shopDto = new ShopDto
                 {
@@ -301,14 +311,14 @@ namespace E_come.services
                     Name = shop.Name,
                     PhoneNumber = shop.PhoneNumber,
                     TheDoorNumber = shop.TheDoorNumber
-                }; 
+                };
                 pdto.Shop = shopDto;
 
                 productsDto.Add(pdto);
             }
             return productsDto;
-         
-            
+
+
         }
 
         public void UpdateById(int id, ProdWithCategory prodWithCategory, List<IFormFile> ImageFiles)
@@ -360,8 +370,8 @@ namespace E_come.services
         public async Task<int> Create(Product product, List<IFormFile> ImageFiles)//, string userId)
         {
             //var user = await userManager.Users.SingleAsync(u => u.Id == userId);
-           
-            
+
+
             List<ProductImages> images = new List<ProductImages>();
             foreach (var file in ImageFiles)
             {
@@ -388,11 +398,11 @@ namespace E_come.services
 
             context.products.Add(product);
             return context.SaveChanges();
-           
+
 
         }
 
-        public Product Mapping(ProdWithCategory prodWithCategory,string userId)
+        public Product Mapping(ProdWithCategory prodWithCategory, string userId)
         {
             //var user =  userManager.Users.SingleAsync(u => u.Id == userId);
             var category = context.Categories.FirstOrDefault(s => s.Name == prodWithCategory.categoryName);
@@ -408,7 +418,7 @@ namespace E_come.services
                 CategoryId = category.Id,
                 ShopId = shop.Id,
                 UserId = userId
-            };    
+            };
             return product;
         }
 
@@ -419,7 +429,7 @@ namespace E_come.services
             // .ToListAsync();
             //if (!products.Any())
             //    return null;
-            
+
             //foreach (var pro in products)
             //{
             //    List<Review> reviews =   pro.Reviews.ToList();
@@ -433,9 +443,9 @@ namespace E_come.services
 
             List<Product> products1 = await context.products.Include(r => r.Reviews).Include(p => p.Category).Include(p => p.Images).Include(u => u.Seller)
                   .OrderByDescending(d => d.averageRate).ToListAsync();
-            
 
-             if (!products1.Any())
+
+            if (!products1.Any())
                 return null;
 
             int averageRate;
@@ -467,7 +477,7 @@ namespace E_come.services
                     quantityProd = product.quantity,
                     solditemsProd = product.solditems,
                     CategoryName = product.Category.Name,
-                    AverageRate  = (int)product.averageRate,
+                    AverageRate = (int)product.averageRate,
 
                 };
                 List<Product> products2 = await context.products.OrderByDescending(d => d.averageRate).ToListAsync();

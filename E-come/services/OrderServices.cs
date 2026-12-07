@@ -1,21 +1,11 @@
 ﻿using E_come.DTO.OrderDTO;
-using E_come.DTO.ProductDTO;
-using E_come.Migrations;
 using E_come.Model;
 using E_come.services.Business;
-using E_come.services.IRepository;
-using GSF.Diagnostics;
-using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
-using SendGrid.Helpers.Mail;
-using System;
-using System.Collections.Generic;
-using System.Linq;
+using Newtonsoft.Json;
+using Stripe.Checkout;
 using System.Text;
-using System.Threading.Tasks;
 
 namespace E_come.services
 {
@@ -26,36 +16,54 @@ namespace E_come.services
         private readonly IEmailSender emailSender;
         private readonly ILogger<OrderServices> logger;
         private readonly IHttpContextAccessor httpContextAccessor;
+        private readonly ICartReposatory cartReposatory;
 
-        public OrderServices(DBContext context, UserManager<ApplicationUser> userManager,IEmailSender emailSender, ILogger<OrderServices> logger,IHttpContextAccessor httpContextAccessor)
+        public OrderServices(DBContext context, UserManager<ApplicationUser> userManager, IEmailSender emailSender, ILogger<OrderServices> logger, IHttpContextAccessor httpContextAccessor, ICartReposatory cartReposatory)
         {
             this.context = context;
             this.userManager = userManager;
             this.emailSender = emailSender;
             this.logger = logger;
             this.httpContextAccessor = httpContextAccessor;
+            this.cartReposatory = cartReposatory;
         }
 
         public async Task<string> CancelOrder(string userId, string orderN)
         {
             var user = await userManager.FindByIdAsync(userId);
-            var orderDB = await context.Orders.Include(o => o.Products).FirstAsync(o => o.OrderNumber == orderN && o.User.Id == userId);
+            var orderDB = await context.Orders.Include(o => o.Products).FirstOrDefaultAsync(o => o.OrderNumber == orderN && o.User.Id == userId);
             if (orderDB == null)
                 return "The order number is inavlid";
             if (DateTime.Now >= orderDB.Date.AddDays(3))
                 return "Sorry you cannot cancel the order after 3 days";
-            /*int indx = 0;*/
-            /*foreach (var item in orderDB.Quantities)
-            {
-                orderDB.Products[indx].quantity += item;
-                if (orderDB.Products[indx].UserId != null)
-                {
-                    var seller = await userManager.FindByIdAsync(orderDB.Products[indx].UserId);
-                    await emailSender.SendEmailAsync(seller.Email, "E-Commerce", $"The user ( {user.UserName} ) has Cancelled the order of a {orderDB.Products[indx].quantity} of your product ( {orderDB.Products[indx].Item_Name} ) ");
+            /* int indx = 0;
+             foreach (var item in orderDB.Quantities)
+             {
+                 orderDB.Products[indx].quantity += item;
+                 if (orderDB.Products[indx].UserId != null)
+                 {
+                     var seller = await userManager.FindByIdAsync(orderDB.Products[indx].UserId);
+                     await emailSender.SendEmailAsync(seller.Email, "E-Commerce", $"The user ( {user.UserName} ) has Cancelled the order of a {orderDB.Products[indx].quantity} of your product ( {orderDB.Products[indx].Item_Name} ) ");
 
+                 }
+                 indx++;
+             }*/
+
+            foreach (var product in orderDB.Products)
+            {
+                if (orderDB.Quantities.TryGetValue(product.Id, out int quantity))
+                {
+                    product.quantity += quantity;
+
+
+                    if (product.UserId != null)
+                    {
+                        var seller = await userManager.FindByIdAsync(product.UserId);
+                        await emailSender.SendEmailAsync(seller.Email, "E-Commerce", $"The user ({user.UserName}) has cancelled the order of {quantity} of your product ({product.Item_Name}).");
+                    }
                 }
-                indx++;
-            }*/
+            }
+            await context.SaveChangesAsync();
             context.Orders.Remove(orderDB);
             context.SaveChanges();
             await emailSender.SendEmailAsync(user.Email, "Bustan Mall", $"You have cancelled Order with number{orderN}");
@@ -125,30 +133,22 @@ namespace E_come.services
                                             .ToListAsync();
 
             if (userProducts.Count == 0)
-                return "You have no item in your cart";
+                return "You have no items in your cart";
 
-            double Payment = 0;
+            double payment = 0;
             var productsDb = new List<Product>();
-            var quantities = new List<KeyValuePair<int, int>>();
-            var sortedQuantities = new List<int>();
+            var quantities = new Dictionary<int, int>();
 
             foreach (var item in userProducts)
             {
                 if (item.Product.quantity < item.Qunatity)
                     return $"Sorry, this quantity of {item.Product.Item_Name} is not available";
 
-                Payment += item.Product.price * item.Qunatity;
+                payment += item.Product.price * item.Qunatity;
                 item.Product.quantity -= item.Qunatity;
 
                 productsDb.Add(item.Product);
-                quantities.Add(new KeyValuePair<int, int>(item.Product.Id, item.Qunatity));
-            }
-
-            quantities = quantities.OrderBy(o => o.Key).ToList();
-
-            foreach (var item in quantities)
-            {
-                sortedQuantities.Add(item.Value);
+                quantities[item.Product.Id] = item.Qunatity;
             }
 
             var orderNumber = Guid.NewGuid().ToString();
@@ -159,32 +159,73 @@ namespace E_come.services
             {
                 Date = orderDate,
                 Products = productsDb,
-                Price = Payment,
-                Quantities = sortedQuantities,
+                Price = (decimal)payment,
+                Quantities = quantities,
                 OrderNumber = orderNumber,
                 Status = "Pending"
             });
 
-            // Remove all items from the user's cart in the database
             context.userCarts.RemoveRange(user.MyCart);
 
             await context.SaveChangesAsync();
 
+            // Prepare email content
             StringBuilder productsText = new StringBuilder();
             foreach (var item in userProducts)
             {
                 productsText.AppendLine($"- {item.Product.Item_Name} ({item.Qunatity})");
             }
             string emailBody = $@"
-                <div style=""text-align:center;"">
-                <p>You made an order with number {orderNumber} and total payment = {Payment}.</p>
-                <p>Your order will be shipped on {shippingDate}.</p>
-                <p>تم إتمام الطلب بنجاح!</p>";
+                 <div style=""text-align:center;"">
+                 <p>You made an order with number {orderNumber} and total payment = {payment}.</p>
+                 <p> {productsText} </p>
+                 <p>Your order will be shipped on {shippingDate}.</p>
+                 <p>تم إتمام الطلب بنجاح!</p>";
             await emailSender.SendEmailAsync(user.Email, "Bustan Mall", emailBody);
-           
-            return $"Total payment is {Payment}";
+
+            // Payment with Stripe integration
+            //  string stripePaymentResult = await CreateCheckoutSession(payment, userId);
+
+            return $"Total payment is {payment}"; //. Stripe Payment Result: {stripePaymentResult}";
         }
 
+
+        private async Task<string> CreateCheckoutSession(double amount, string userId)
+        {
+            var userid = userId; // replace with actual user id retrieval logic
+            var productsInCart = await cartReposatory.ViewCard(userId);
+            var itemCount = productsInCart.Count();
+            var httpContext = httpContextAccessor.HttpContext;
+
+            var successUrl = $"{httpContext.Request.Scheme}://{httpContext.Request.Host}/api/payments/success";
+            var cancelUrl = $"{httpContext.Request.Scheme}://{httpContext.Request.Host}/api/payments/cancel";
+
+            var options = new SessionCreateOptions
+            {
+                LineItems = productsInCart.Select(product => new SessionLineItemOptions
+                {
+                    PriceData = new SessionLineItemPriceDataOptions
+                    {
+                        UnitAmount = (long)(product.ProductPrice * 100), // convert product price to cents
+                        Currency = "usd",
+                        ProductData = new SessionLineItemPriceDataProductDataOptions
+                        {
+                            Name = product.ProductName,
+                        },
+                    },
+                    Quantity = product.Quantity,
+                }).ToList(),
+
+                Mode = "payment",
+                SuccessUrl = successUrl,
+                CancelUrl = cancelUrl,
+            };
+
+            var service = new SessionService();
+            var session = await service.CreateAsync(options);
+
+            return session.Id;
+        }
 
         public Task<string> TrackOrder(string userId, string orderN)
         {
@@ -242,18 +283,25 @@ namespace E_come.services
                     logger.LogWarning("User with ID {UserId} not found.", userId);
                     return null;
                 }
-
+                var httpContext = httpContextAccessor.HttpContext;
                 var userOrders = user.MyOrders.Select(item => new OrderDTO
                 {
                     OerderDate = item.Date,
                     ProductStatus = item.Status,
-                    OerderPrice = item.Price,
+                    OerderPrice = (double)item.Price,
+
                     Products = item.Products.Select(product => new ProductOrderDTO
                     {
+                        Id = product.Id,
                         Description = product.Description,
                         Name = product.Item_Name,
                         Price = product.price,
-                        Quantity = product.quantity 
+                        Quantity = product.quantity,
+                        image = context.Images
+                                .Where(pi => pi.ProductId == product.Id)
+                                .Select(pi => $"{httpContext.Request.Scheme}://{httpContext.Request.Host}/images/{pi.ImagePath}")
+                                .ToList(),
+
                     }).ToList(),
                     OrderNumber = item.OrderNumber
                 }).ToList();
@@ -267,7 +315,19 @@ namespace E_come.services
                 throw new ApplicationException($"An error occurred while fetching orders for user {userId}.", ex);
             }
         }
-    }
+
+        private int GetQuantityForProduct(string quantitiesJson, int productId)
+        {
+            if (string.IsNullOrEmpty(quantitiesJson))
+            {
+                return 0;
+            }
+
+            var quantities = JsonConvert.DeserializeObject<Dictionary<int, int>>(quantitiesJson);
+            return quantities.ContainsKey(productId) ? quantities[productId] : 0;
+        }
 
     }
+
+}
 

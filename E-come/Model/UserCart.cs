@@ -8,6 +8,7 @@ namespace E_come.Model
         public int Id { get; set; }
         public Product Product { get; set; }
         public int Qunatity { get; set; }
+        public string? SessionId { get; set; }
         public DateTime Date { get; set; }
         [ForeignKey("user")]
         public string UserId { get; set; }
